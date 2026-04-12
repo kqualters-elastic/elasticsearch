@@ -81,6 +81,7 @@ import org.elasticsearch.xpack.esql.plan.logical.Sample;
 import org.elasticsearch.xpack.esql.plan.logical.SourceCommand;
 import org.elasticsearch.xpack.esql.plan.logical.Subquery;
 import org.elasticsearch.xpack.esql.plan.logical.TimeSeriesAggregate;
+import org.elasticsearch.xpack.esql.plan.logical.Traverse;
 import org.elasticsearch.xpack.esql.plan.logical.TsInfo;
 import org.elasticsearch.xpack.esql.plan.logical.UnionAll;
 import org.elasticsearch.xpack.esql.plan.logical.UnresolvedExternalRelation;
@@ -860,6 +861,74 @@ public class LogicalPlanBuilder extends ExpressionBuilder {
         );
 
         return new Tuple<>(targetType, targetPvalue);
+    }
+
+    @Override
+    public PlanFactory visitTraverseCommand(EsqlBaseParser.TraverseCommandContext ctx) {
+        if (false == Build.current().isSnapshot()) {
+            throw new ParsingException(source(ctx), "TRAVERSE is in preview and only available in SNAPSHOT build");
+        }
+        Source src = source(ctx);
+        Attribute sourceField = visitQualifiedName(ctx.sourceField);
+        Attribute targetField = visitQualifiedName(ctx.targetField);
+
+        Expression seedFilter = null;
+        Integer userMaxDepth = null;
+        boolean emitDepth = false;
+        boolean emitPath = false;
+        boolean anyEmit = false;
+
+        for (EsqlBaseParser.TraverseCommandOptionContext option : ctx.traverseCommandOption()) {
+            if (option instanceof EsqlBaseParser.TraverseStartingWhereContext sw) {
+                if (seedFilter != null) {
+                    throw new ParsingException(source(option), "TRAVERSE supports only one STARTING WHERE clause");
+                }
+                seedFilter = expression(sw.seed);
+            } else if (option instanceof EsqlBaseParser.TraverseMaxDepthContext md) {
+                if (userMaxDepth != null) {
+                    throw new ParsingException(source(option), "TRAVERSE supports only one MAX_DEPTH clause");
+                }
+                try {
+                    userMaxDepth = Integer.parseInt(md.maxDepth.getText());
+                } catch (NumberFormatException nfe) {
+                    throw new ParsingException(source(option), "TRAVERSE MAX_DEPTH expects an integer, found [{}]", md.maxDepth.getText());
+                }
+            } else if (option instanceof EsqlBaseParser.TraverseEmitContext emit) {
+                if (anyEmit) {
+                    throw new ParsingException(source(option), "TRAVERSE supports only one EMIT clause");
+                }
+                anyEmit = true;
+                for (EsqlBaseParser.TraverseEmitFieldContext ef : emit.emitFields.traverseEmitField()) {
+                    String name = ef.name.getText();
+                    if (Traverse.DEPTH_COLUMN.equalsIgnoreCase(name)) {
+                        emitDepth = true;
+                    } else if (Traverse.PATH_COLUMN.equalsIgnoreCase(name)) {
+                        emitPath = true;
+                    } else {
+                        throw new ParsingException(
+                            source(ef),
+                            "TRAVERSE EMIT supports only [{}] and [{}], found [{}]",
+                            Traverse.DEPTH_COLUMN,
+                            Traverse.PATH_COLUMN,
+                            name
+                        );
+                    }
+                }
+            }
+        }
+
+        // If the user omitted EMIT entirely, emit both synthetic columns by default.
+        if (anyEmit == false) {
+            emitDepth = true;
+            emitPath = true;
+        }
+
+        final int maxDepth = userMaxDepth == null ? Traverse.DEFAULT_MAX_DEPTH : userMaxDepth;
+        final Expression finalSeedFilter = seedFilter;
+        final boolean finalEmitDepth = emitDepth;
+        final boolean finalEmitPath = emitPath;
+
+        return child -> new Traverse(src, child, sourceField, targetField, finalSeedFilter, maxDepth, finalEmitDepth, finalEmitPath);
     }
 
     private Tuple<Mode, String> parsePolicyName(EsqlBaseParser.EnrichPolicyNameContext ctx) {

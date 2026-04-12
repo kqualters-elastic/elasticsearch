@@ -175,6 +175,7 @@ public class ComputeService {
     private final OperatorFactoryRegistry operatorFactoryRegistry;
     private final FilterPushdownRegistry filterPushdownRegistry;
     private final FormatReaderRegistry formatReaderRegistry;
+    private final TraverseService traverseService;
 
     @SuppressWarnings("this-escape")
     public ComputeService(
@@ -221,6 +222,7 @@ public class ComputeService {
         this.operatorFactoryRegistry = operatorFactoryRegistry;
         this.filterPushdownRegistry = filterPushdownRegistry != null ? filterPushdownRegistry : FilterPushdownRegistry.empty();
         this.formatReaderRegistry = formatReaderRegistry;
+        this.traverseService = new TraverseService(dataNodeComputeHandler, exchangeService, this, esqlExecutor);
     }
 
     PlannerSettings.Holder plannerSettings() {
@@ -1078,7 +1080,9 @@ public class ComputeService {
                 inferenceService,
                 userAgentParserRegistry,
                 physicalOperationProviders,
-                operatorFactoryRegistry
+                operatorFactoryRegistry,
+                traverseService,
+                context.flags()
             );
 
             LOGGER.debug("Received physical plan for {}:\n{}", context.description(), plan);

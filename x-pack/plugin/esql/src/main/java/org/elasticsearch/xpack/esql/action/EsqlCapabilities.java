@@ -1060,6 +1060,14 @@ public class EsqlCapabilities {
         CHANGE_POINT,
 
         /**
+         * Support the TRAVERSE command for iterative tree/graph walks. Dev-only while the
+         * coordinator-side iterative execution (TraverseOperator + sub-plan factory + exchange
+         * wiring) is still being built out. See
+         * {@link org.elasticsearch.xpack.esql.plan.logical.Traverse} for the design.
+         */
+        TRAVERSE(Build.current().isSnapshot()),
+
+        /**
          * Fix for https://github.com/elastic/elasticsearch/issues/120817
          * and https://github.com/elastic/elasticsearch/issues/120803
          * Support for queries that have multiple SORTs that cannot become TopN

@@ -503,6 +503,45 @@ public interface EsqlBaseParserVisitor<T> extends ParseTreeVisitor<T> {
    */
   T visitInsistCommand(EsqlBaseParser.InsistCommandContext ctx);
   /**
+   * Visit a parse tree produced by {@link EsqlBaseParser#traverseCommand}.
+   * @param ctx the parse tree
+   * @return the visitor result
+   */
+  T visitTraverseCommand(EsqlBaseParser.TraverseCommandContext ctx);
+  /**
+   * Visit a parse tree produced by the {@code traverseStartingWhere}
+   * labeled alternative in {@link EsqlBaseParser#traverseCommandOption}.
+   * @param ctx the parse tree
+   * @return the visitor result
+   */
+  T visitTraverseStartingWhere(EsqlBaseParser.TraverseStartingWhereContext ctx);
+  /**
+   * Visit a parse tree produced by the {@code traverseMaxDepth}
+   * labeled alternative in {@link EsqlBaseParser#traverseCommandOption}.
+   * @param ctx the parse tree
+   * @return the visitor result
+   */
+  T visitTraverseMaxDepth(EsqlBaseParser.TraverseMaxDepthContext ctx);
+  /**
+   * Visit a parse tree produced by the {@code traverseEmit}
+   * labeled alternative in {@link EsqlBaseParser#traverseCommandOption}.
+   * @param ctx the parse tree
+   * @return the visitor result
+   */
+  T visitTraverseEmit(EsqlBaseParser.TraverseEmitContext ctx);
+  /**
+   * Visit a parse tree produced by {@link EsqlBaseParser#traverseEmitFields}.
+   * @param ctx the parse tree
+   * @return the visitor result
+   */
+  T visitTraverseEmitFields(EsqlBaseParser.TraverseEmitFieldsContext ctx);
+  /**
+   * Visit a parse tree produced by {@link EsqlBaseParser#traverseEmitField}.
+   * @param ctx the parse tree
+   * @return the visitor result
+   */
+  T visitTraverseEmitField(EsqlBaseParser.TraverseEmitFieldContext ctx);
+  /**
    * Visit a parse tree produced by {@link EsqlBaseParser#uriPartsCommand}.
    * @param ctx the parse tree
    * @return the visitor result

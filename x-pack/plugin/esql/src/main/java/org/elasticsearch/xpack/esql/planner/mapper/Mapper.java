@@ -28,6 +28,7 @@ import org.elasticsearch.xpack.esql.plan.logical.PipelineBreaker;
 import org.elasticsearch.xpack.esql.plan.logical.TopN;
 import org.elasticsearch.xpack.esql.plan.logical.TopNBy;
 import org.elasticsearch.xpack.esql.plan.logical.TsInfo;
+import org.elasticsearch.xpack.esql.plan.logical.Traverse;
 import org.elasticsearch.xpack.esql.plan.logical.UnaryPlan;
 import org.elasticsearch.xpack.esql.plan.logical.join.Join;
 import org.elasticsearch.xpack.esql.plan.logical.join.JoinConfig;
@@ -44,6 +45,7 @@ import org.elasticsearch.xpack.esql.plan.physical.MetricsInfoExec;
 import org.elasticsearch.xpack.esql.plan.physical.PhysicalPlan;
 import org.elasticsearch.xpack.esql.plan.physical.TopNByExec;
 import org.elasticsearch.xpack.esql.plan.physical.TopNExec;
+import org.elasticsearch.xpack.esql.plan.physical.TraverseExec;
 import org.elasticsearch.xpack.esql.plan.physical.TsInfoExec;
 import org.elasticsearch.xpack.esql.session.Versioned;
 
@@ -106,6 +108,23 @@ public class Mapper {
             if (unary instanceof Enrich enrich && enrich.mode() == Enrich.Mode.COORDINATOR) {
                 mappedChild = addExchangeForFragment(enrich.child(), mappedChild);
                 return MapperUtils.mapUnary(unary, mappedChild);
+            }
+            // TRAVERSE always executes on the coordinator; its child (the EsRelation) runs on data nodes.
+            // We extract the EsRelation now, before addExchangeForFragment replaces mappedChild, so it
+            // can be stored in TraverseExec for use by TraverseService during per-hop sub-queries.
+            if (unary instanceof Traverse traverse) {
+                List<LogicalPlan> found = ((FragmentExec) mappedChild).fragment()
+                    .collectFirstChildren(x -> x instanceof EsRelation r && r.indexMode() != IndexMode.LOOKUP);
+                EsRelation esRelation = found.size() == 1 ? (EsRelation) found.get(0) : null;
+                mappedChild = addExchangeForFragment(traverse.child(), mappedChild);
+                return new TraverseExec(
+                    traverse.source(), mappedChild,
+                    traverse.sourceField(), traverse.targetField(),
+                    traverse.seedFilter(), traverse.maxDepth(),
+                    traverse.emitDepth(), traverse.emitPath(),
+                    traverse.depthAttribute(), traverse.pathAttribute(),
+                    esRelation
+                );
             }
             // in case of a fragment, push to it any current streaming operator
             if (unary instanceof PipelineBreaker == false

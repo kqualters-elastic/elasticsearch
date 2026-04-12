@@ -71,6 +71,7 @@ import ChangePoint,
        Rename,
        Set,
        Show,
+       Traverse,
        UnknownCommand;
 
 LINE_COMMENT

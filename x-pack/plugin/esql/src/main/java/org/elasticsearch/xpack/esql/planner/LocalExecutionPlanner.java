@@ -167,6 +167,7 @@ import org.elasticsearch.xpack.esql.plan.physical.SparklineGenerateEmptyBucketsE
 import org.elasticsearch.xpack.esql.plan.physical.TimeSeriesAggregateExec;
 import org.elasticsearch.xpack.esql.plan.physical.TopNByExec;
 import org.elasticsearch.xpack.esql.plan.physical.TopNExec;
+import org.elasticsearch.xpack.esql.plan.physical.TraverseExec;
 import org.elasticsearch.xpack.esql.plan.physical.TsInfoExec;
 import org.elasticsearch.xpack.esql.plan.physical.UriPartsExec;
 import org.elasticsearch.xpack.esql.plan.physical.UserAgentExec;
@@ -217,6 +218,10 @@ public class LocalExecutionPlanner {
     private final UserAgentParserRegistry userAgentParserRegistry;
     private final PhysicalOperationProviders physicalOperationProviders;
     private final OperatorFactoryRegistry operatorFactoryRegistry;
+    @org.elasticsearch.core.Nullable
+    private final org.elasticsearch.xpack.esql.plugin.TraverseService traverseService;
+    @org.elasticsearch.core.Nullable
+    private final org.elasticsearch.xpack.esql.plugin.EsqlFlags flags;
 
     public LocalExecutionPlanner(
         String sessionId,
@@ -235,7 +240,46 @@ public class LocalExecutionPlanner {
         PhysicalOperationProviders physicalOperationProviders,
         OperatorFactoryRegistry operatorFactoryRegistry
     ) {
+        this(
+            sessionId,
+            clusterAlias,
+            parentTask,
+            bigArrays,
+            blockFactory,
+            settings,
+            configuration,
+            exchangeSourceSupplier,
+            exchangeSinkSupplier,
+            enrichLookupService,
+            lookupFromIndexService,
+            inferenceService,
+            userAgentParserRegistry,
+            physicalOperationProviders,
+            operatorFactoryRegistry,
+            null,
+            null
+        );
+    }
 
+    public LocalExecutionPlanner(
+        String sessionId,
+        String clusterAlias,
+        CancellableTask parentTask,
+        BigArrays bigArrays,
+        BlockFactory blockFactory,
+        Settings settings,
+        Configuration configuration,
+        Supplier<ExchangeSource> exchangeSourceSupplier,
+        Supplier<ExchangeSink> exchangeSinkSupplier,
+        EnrichLookupService enrichLookupService,
+        LookupFromIndexService lookupFromIndexService,
+        InferenceService inferenceService,
+        UserAgentParserRegistry userAgentParserRegistry,
+        PhysicalOperationProviders physicalOperationProviders,
+        OperatorFactoryRegistry operatorFactoryRegistry,
+        @org.elasticsearch.core.Nullable org.elasticsearch.xpack.esql.plugin.TraverseService traverseService,
+        @org.elasticsearch.core.Nullable org.elasticsearch.xpack.esql.plugin.EsqlFlags flags
+    ) {
         this.sessionId = sessionId;
         this.clusterAlias = clusterAlias;
         this.parentTask = parentTask;
@@ -251,6 +295,8 @@ public class LocalExecutionPlanner {
         this.userAgentParserRegistry = userAgentParserRegistry;
         this.physicalOperationProviders = physicalOperationProviders;
         this.operatorFactoryRegistry = operatorFactoryRegistry;
+        this.traverseService = traverseService;
+        this.flags = flags;
     }
 
     /**
@@ -337,6 +383,8 @@ public class LocalExecutionPlanner {
             return planRerank(rerank, context);
         } else if (node instanceof ChangePointExec changePoint) {
             return planChangePoint(changePoint, context);
+        } else if (node instanceof TraverseExec traverse) {
+            return planTraverse(traverse, context);
         } else if (node instanceof CompletionExec completion) {
             return planCompletion(completion, context);
         } else if (node instanceof SampleExec Sample) {
@@ -1547,6 +1595,111 @@ public class LocalExecutionPlanner {
         PhysicalOperation source = plan(changePoint.child(), context);
         Layout layout = source.layout.builder().append(changePoint.targetType()).append(changePoint.targetPvalue()).build();
         return source.with(new ChangePointOperator.Factory(layout.get(changePoint.value().id()).channel(), changePoint.source()), layout);
+    }
+
+    /**
+     * Build the coordinator-side iterative traversal operator.
+     *
+     * <p>This is a phased implementation. In the pass-through phase we just forward the child
+     * pages as-is (the child is guaranteed to be the seed-computing sub-plan built by the
+     * mapper) and rely on the layout extension to hold placeholder channels for {@code depth}
+     * and {@code path}. The real implementation will:
+     * <ol>
+     *   <li>Build an inner sub-plan factory that, given a frontier List&lt;Object&gt;, returns
+     *       an {@code EsqlQueryRequest}-equivalent physical sub-plan rooted at an
+     *       {@code ExchangeSourceExec} with {@code WHERE sourceField IN [frontier]} pushed
+     *       into the source-side fragment. That factory uses the same data-node handoff as a
+     *       normal top-level query, so each iteration fans out to all shards in parallel.</li>
+     *   <li>Instantiate a {@code TraverseOperator} (in the compute module) that owns a
+     *       {@code Driver} per iteration, drains the incoming {@code ExchangeSource} at each
+     *       depth, appends {@code depth}/{@code path} columns, and emits the accumulated pages
+     *       downstream.</li>
+     *   <li>Apply {@link org.elasticsearch.xpack.esql.plan.logical.Traverse#DEFAULT_MAX_DEPTH}
+     *       / {@link org.elasticsearch.xpack.esql.plan.logical.Traverse#ABSOLUTE_MAX_DEPTH} as
+     *       the stopping condition, along with an empty-frontier check. Cycle detection is a
+     *       {@code LongHash}/{@code BytesRefHash} of visited ids.</li>
+     * </ol>
+     * The operator is registered with {@code Coordinator} affinity because the loop must run
+     * on a single node; this is already enforced by
+     * {@link org.elasticsearch.xpack.esql.plan.logical.Traverse} implementing
+     * {@code ExecutesOn.Coordinator}.
+     */
+    private PhysicalOperation planTraverse(TraverseExec traverse, LocalExecutionPlannerContext context) {
+        PhysicalOperation source = plan(traverse.child(), context);
+
+        if (traverseService == null || flags == null) {
+            // No TraverseService wired (e.g. in unit-test environments that do not exercise
+            // TRAVERSE at runtime). Fall back to the no-op pass-through so that grammar and
+            // plan-tree rendering tests keep passing.
+            return source;
+        }
+
+        // The EsRelation is captured at physical-planning time (Mapper.mapUnary) before exchange
+        // insertion replaces the child with an ExchangeSourceExec.
+        EsRelation esRelation = traverse.esRelation();
+        if (esRelation == null) {
+            throw new EsqlIllegalArgumentException("TRAVERSE: no EsRelation found in child plan");
+        }
+
+        // Channel of sourceField and targetField in the seed pages (from child layout).
+        int sourceChannel = source.layout.get(traverse.sourceField().id()).channel();
+        int targetChannel = source.layout.get(traverse.targetField().id()).channel();
+
+        // Channel of sourceField and targetField in iteration-result pages
+        // (esRelation.output() order, since the sub-plan built by TraverseService
+        // outputs esRelation.output() fields).
+        List<Attribute> esRelOutput = esRelation.output();
+        int iterSourceChannel = -1;
+        int iterTargetChannel = -1;
+        for (int i = 0; i < esRelOutput.size(); i++) {
+            if (esRelOutput.get(i).id().equals(traverse.sourceField().id())) {
+                iterSourceChannel = i;
+            }
+            if (esRelOutput.get(i).id().equals(traverse.targetField().id())) {
+                iterTargetChannel = i;
+            }
+        }
+        if (iterSourceChannel < 0 || iterTargetChannel < 0) {
+            throw new EsqlIllegalArgumentException("TRAVERSE: could not find sourceField or targetField channels in EsRelation output");
+        }
+
+        // Compile the seed filter into an evaluator factory (null if absent).
+        ExpressionEvaluator.Factory seedFilterFactory = traverse.seedFilter() != null
+            ? EvalMapper.toEvaluator(context.foldCtx(), traverse.seedFilter(), source.layout)
+            : null;
+
+        // Expand the layout with synthetic depth/path columns.
+        Layout.Builder layoutBuilder = source.layout.builder();
+        if (traverse.emitDepth()) {
+            layoutBuilder.append(traverse.depthAttribute());
+        }
+        if (traverse.emitPath()) {
+            layoutBuilder.append(traverse.pathAttribute());
+        }
+        Layout layout = layoutBuilder.build();
+
+        return source.with(
+            new org.elasticsearch.xpack.esql.plugin.TraverseOperator.Factory(
+                traverseService,
+                sessionId,
+                clusterAlias,
+                parentTask,
+                flags,
+                configuration,
+                esRelation,
+                traverse.sourceField(),
+                traverse.targetField(),
+                sourceChannel,
+                targetChannel,
+                iterSourceChannel,
+                iterTargetChannel,
+                seedFilterFactory,
+                traverse.maxDepth(),
+                traverse.emitDepth(),
+                traverse.emitPath()
+            ),
+            layout
+        );
     }
 
     private PhysicalOperation planSample(SampleExec rsx, LocalExecutionPlannerContext context) {

@@ -826,6 +826,72 @@ public interface EsqlBaseParserListener extends ParseTreeListener {
    */
   void exitInsistCommand(EsqlBaseParser.InsistCommandContext ctx);
   /**
+   * Enter a parse tree produced by {@link EsqlBaseParser#traverseCommand}.
+   * @param ctx the parse tree
+   */
+  void enterTraverseCommand(EsqlBaseParser.TraverseCommandContext ctx);
+  /**
+   * Exit a parse tree produced by {@link EsqlBaseParser#traverseCommand}.
+   * @param ctx the parse tree
+   */
+  void exitTraverseCommand(EsqlBaseParser.TraverseCommandContext ctx);
+  /**
+   * Enter a parse tree produced by the {@code traverseStartingWhere}
+   * labeled alternative in {@link EsqlBaseParser#traverseCommandOption}.
+   * @param ctx the parse tree
+   */
+  void enterTraverseStartingWhere(EsqlBaseParser.TraverseStartingWhereContext ctx);
+  /**
+   * Exit a parse tree produced by the {@code traverseStartingWhere}
+   * labeled alternative in {@link EsqlBaseParser#traverseCommandOption}.
+   * @param ctx the parse tree
+   */
+  void exitTraverseStartingWhere(EsqlBaseParser.TraverseStartingWhereContext ctx);
+  /**
+   * Enter a parse tree produced by the {@code traverseMaxDepth}
+   * labeled alternative in {@link EsqlBaseParser#traverseCommandOption}.
+   * @param ctx the parse tree
+   */
+  void enterTraverseMaxDepth(EsqlBaseParser.TraverseMaxDepthContext ctx);
+  /**
+   * Exit a parse tree produced by the {@code traverseMaxDepth}
+   * labeled alternative in {@link EsqlBaseParser#traverseCommandOption}.
+   * @param ctx the parse tree
+   */
+  void exitTraverseMaxDepth(EsqlBaseParser.TraverseMaxDepthContext ctx);
+  /**
+   * Enter a parse tree produced by the {@code traverseEmit}
+   * labeled alternative in {@link EsqlBaseParser#traverseCommandOption}.
+   * @param ctx the parse tree
+   */
+  void enterTraverseEmit(EsqlBaseParser.TraverseEmitContext ctx);
+  /**
+   * Exit a parse tree produced by the {@code traverseEmit}
+   * labeled alternative in {@link EsqlBaseParser#traverseCommandOption}.
+   * @param ctx the parse tree
+   */
+  void exitTraverseEmit(EsqlBaseParser.TraverseEmitContext ctx);
+  /**
+   * Enter a parse tree produced by {@link EsqlBaseParser#traverseEmitFields}.
+   * @param ctx the parse tree
+   */
+  void enterTraverseEmitFields(EsqlBaseParser.TraverseEmitFieldsContext ctx);
+  /**
+   * Exit a parse tree produced by {@link EsqlBaseParser#traverseEmitFields}.
+   * @param ctx the parse tree
+   */
+  void exitTraverseEmitFields(EsqlBaseParser.TraverseEmitFieldsContext ctx);
+  /**
+   * Enter a parse tree produced by {@link EsqlBaseParser#traverseEmitField}.
+   * @param ctx the parse tree
+   */
+  void enterTraverseEmitField(EsqlBaseParser.TraverseEmitFieldContext ctx);
+  /**
+   * Exit a parse tree produced by {@link EsqlBaseParser#traverseEmitField}.
+   * @param ctx the parse tree
+   */
+  void exitTraverseEmitField(EsqlBaseParser.TraverseEmitFieldContext ctx);
+  /**
    * Enter a parse tree produced by {@link EsqlBaseParser#uriPartsCommand}.
    * @param ctx the parse tree
    */

@@ -76,6 +76,7 @@ import org.elasticsearch.xpack.esql.plan.logical.Rename;
 import org.elasticsearch.xpack.esql.plan.logical.SparklineGenerateEmptyBuckets;
 import org.elasticsearch.xpack.esql.plan.logical.Subquery;
 import org.elasticsearch.xpack.esql.plan.logical.TimeSeriesAggregate;
+import org.elasticsearch.xpack.esql.plan.logical.Traverse;
 import org.elasticsearch.xpack.esql.plan.logical.TsInfo;
 import org.elasticsearch.xpack.esql.plan.logical.UnaryPlan;
 import org.elasticsearch.xpack.esql.plan.logical.UnionAll;
@@ -140,6 +141,9 @@ public class ApproximationSupportTests extends ESTestCase {
         MMR.class,
         Subquery.class,
         NamedSubquery.class,
+        // TRAVERSE output cardinality depends on graph structure, not the input row count, so
+        // the usual row-count estimation can't approximate it. Leave it unsupported for now.
+        Traverse.class,
 
         // Non-unary plans are not supported yet.
         // These require more complicated expression tree traversal.

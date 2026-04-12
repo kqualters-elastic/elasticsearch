@@ -78,6 +78,7 @@ processingCommand
     // in development
     | {this.isDevVersion()}? lookupCommand
     | {this.isDevVersion()}? insistCommand
+    | {this.isDevVersion()}? traverseCommand
     ;
 
 whereCommand
@@ -384,6 +385,36 @@ lookupCommand
 
 insistCommand
     : DEV_INSIST qualifiedNamePatterns
+    ;
+
+//
+// TRAVERSE <sourceField> -> <targetField>
+//     [STARTING WHERE <booleanExpression>]
+//     [MAX_DEPTH <integerLiteral>]
+//     [EMIT emitField (COMMA emitField)*]
+//
+// Walks an edge defined by `sourceField -> targetField` iteratively on the
+// coordinator, dispatching one ES|QL sub-execution per depth across all shards.
+// STARTING WHERE filters the seed set. MAX_DEPTH caps iteration count. EMIT
+// controls which synthetic columns (depth, path) are appended.
+//
+traverseCommand
+    : DEV_TRAVERSE sourceField=qualifiedName TRAVERSE_ARROW targetField=qualifiedName
+        traverseCommandOption*
+    ;
+
+traverseCommandOption
+    : TRAVERSE_STARTING WHERE seed=booleanExpression                                     #traverseStartingWhere
+    | TRAVERSE_MAX_DEPTH maxDepth=INTEGER_LITERAL                                        #traverseMaxDepth
+    | TRAVERSE_EMIT emitFields=traverseEmitFields                                        #traverseEmit
+    ;
+
+traverseEmitFields
+    : traverseEmitField (COMMA traverseEmitField)*
+    ;
+
+traverseEmitField
+    : name=identifier
     ;
 
 uriPartsCommand

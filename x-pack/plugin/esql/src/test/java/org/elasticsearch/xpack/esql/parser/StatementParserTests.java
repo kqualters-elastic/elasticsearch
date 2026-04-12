@@ -84,6 +84,7 @@ import org.elasticsearch.xpack.esql.plan.logical.RegisteredDomain;
 import org.elasticsearch.xpack.esql.plan.logical.Rename;
 import org.elasticsearch.xpack.esql.plan.logical.Row;
 import org.elasticsearch.xpack.esql.plan.logical.TimeSeriesAggregate;
+import org.elasticsearch.xpack.esql.plan.logical.Traverse;
 import org.elasticsearch.xpack.esql.plan.logical.UnresolvedRelation;
 import org.elasticsearch.xpack.esql.plan.logical.UriParts;
 import org.elasticsearch.xpack.esql.plan.logical.UserAgent;
@@ -141,6 +142,8 @@ import static org.hamcrest.Matchers.everyItem;
 import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.instanceOf;
 import static org.hamcrest.Matchers.is;
+import static org.hamcrest.Matchers.notNullValue;
+import static org.hamcrest.Matchers.nullValue;
 import static org.hamcrest.Matchers.startsWith;
 
 //@TestLogging(value = "org.elasticsearch.xpack.esql:TRACE", reason = "debug")
@@ -4190,6 +4193,59 @@ public class StatementParserTests extends AbstractStatementParserTests {
     public void testChangePointAsWithOnlyOneArgument() {
         assumeTrue("change_point must be enabled", EsqlCapabilities.Cap.CHANGE_POINT.isEnabled());
         expectError("ROW key=1, value=2 | CHANGE_POINT count AS type", "line 1:48: mismatched input '<EOF>' expecting {',', '.'}");
+    }
+
+    public void testTraverseMinimal() {
+        assumeTrue("traverse must be enabled", EsqlCapabilities.Cap.TRAVERSE.isEnabled());
+        LogicalPlan plan = query("FROM processes | TRAVERSE parent_pid -> pid");
+        Traverse t = as(plan, Traverse.class);
+        assertThat(t.sourceField().name(), equalTo("parent_pid"));
+        assertThat(t.targetField().name(), equalTo("pid"));
+        assertThat(t.seedFilter(), nullValue());
+        assertThat(t.maxDepth(), equalTo(Traverse.DEFAULT_MAX_DEPTH));
+        assertThat(t.emitDepth(), equalTo(true));
+        assertThat(t.emitPath(), equalTo(true));
+    }
+
+    public void testTraverseAllOptions() {
+        assumeTrue("traverse must be enabled", EsqlCapabilities.Cap.TRAVERSE.isEnabled());
+        LogicalPlan plan = query("FROM processes | TRAVERSE parent_pid -> pid STARTING WHERE pid == 1234 MAX_DEPTH 5 EMIT depth, path");
+        Traverse t = as(plan, Traverse.class);
+        assertThat(t.sourceField().name(), equalTo("parent_pid"));
+        assertThat(t.targetField().name(), equalTo("pid"));
+        assertThat(t.seedFilter(), notNullValue());
+        assertThat(t.maxDepth(), equalTo(5));
+        assertThat(t.emitDepth(), equalTo(true));
+        assertThat(t.emitPath(), equalTo(true));
+    }
+
+    public void testTraverseEmitOnlyDepth() {
+        assumeTrue("traverse must be enabled", EsqlCapabilities.Cap.TRAVERSE.isEnabled());
+        LogicalPlan plan = query("FROM processes | TRAVERSE parent_pid -> pid EMIT depth");
+        Traverse t = as(plan, Traverse.class);
+        assertThat(t.emitDepth(), equalTo(true));
+        assertThat(t.emitPath(), equalTo(false));
+    }
+
+    public void testTraverseDuplicateMaxDepth() {
+        assumeTrue("traverse must be enabled", EsqlCapabilities.Cap.TRAVERSE.isEnabled());
+        expectError("FROM processes | TRAVERSE parent_pid -> pid MAX_DEPTH 3 MAX_DEPTH 4", "TRAVERSE supports only one MAX_DEPTH clause");
+    }
+
+    public void testTraverseDuplicateStartingWhere() {
+        assumeTrue("traverse must be enabled", EsqlCapabilities.Cap.TRAVERSE.isEnabled());
+        expectError(
+            "FROM processes | TRAVERSE parent_pid -> pid STARTING WHERE pid == 1 STARTING WHERE pid == 2",
+            "TRAVERSE supports only one STARTING WHERE clause"
+        );
+    }
+
+    public void testTraverseUnknownEmitField() {
+        assumeTrue("traverse must be enabled", EsqlCapabilities.Cap.TRAVERSE.isEnabled());
+        expectError(
+            "FROM processes | TRAVERSE parent_pid -> pid EMIT depth, bogus",
+            "TRAVERSE EMIT supports only [depth] and [path], found [bogus]"
+        );
     }
 
     public void testValidFuse() {

@@ -29,6 +29,7 @@ import org.elasticsearch.xpack.esql.plan.logical.SampledAggregate;
 import org.elasticsearch.xpack.esql.plan.logical.SparklineGenerateEmptyBuckets;
 import org.elasticsearch.xpack.esql.plan.logical.Subquery;
 import org.elasticsearch.xpack.esql.plan.logical.TimeSeriesAggregate;
+import org.elasticsearch.xpack.esql.plan.logical.Traverse;
 import org.elasticsearch.xpack.esql.plan.logical.UnaryPlan;
 import org.elasticsearch.xpack.esql.plan.logical.UriParts;
 import org.elasticsearch.xpack.esql.plan.logical.UserAgent;
@@ -56,6 +57,7 @@ import org.elasticsearch.xpack.esql.plan.physical.SampledAggregateExec;
 import org.elasticsearch.xpack.esql.plan.physical.ShowExec;
 import org.elasticsearch.xpack.esql.plan.physical.SparklineGenerateEmptyBucketsExec;
 import org.elasticsearch.xpack.esql.plan.physical.TimeSeriesAggregateExec;
+import org.elasticsearch.xpack.esql.plan.physical.TraverseExec;
 import org.elasticsearch.xpack.esql.plan.physical.UriPartsExec;
 import org.elasticsearch.xpack.esql.plan.physical.UserAgentExec;
 import org.elasticsearch.xpack.esql.plan.physical.inference.CompletionExec;
@@ -156,6 +158,25 @@ public class MapperUtils {
                 changePoint.key(),
                 changePoint.targetType(),
                 changePoint.targetPvalue()
+            );
+        }
+
+        if (p instanceof Traverse traverse) {
+            // EsRelation is null here because this fallback path is only reached when the child
+            // is not a FragmentExec (e.g. in unit tests). The Mapper handles the normal case
+            // (FragmentExec child) directly, extracting and storing the EsRelation at that point.
+            return new TraverseExec(
+                traverse.source(),
+                child,
+                traverse.sourceField(),
+                traverse.targetField(),
+                traverse.seedFilter(),
+                traverse.maxDepth(),
+                traverse.emitDepth(),
+                traverse.emitPath(),
+                traverse.depthAttribute(),
+                traverse.pathAttribute(),
+                null
             );
         }
 
