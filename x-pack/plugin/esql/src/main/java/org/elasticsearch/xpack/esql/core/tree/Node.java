@@ -12,9 +12,14 @@ import org.elasticsearch.common.io.stream.NamedWriteable;
 import org.elasticsearch.xpack.esql.core.QlIllegalArgumentException;
 import org.elasticsearch.xpack.esql.core.util.Holder;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Objects;
+import java.util.Queue;
+import java.util.Set;
 import java.util.function.BiConsumer;
 import java.util.function.BiFunction;
 import java.util.function.Consumer;
@@ -236,6 +241,41 @@ public abstract class Node<T extends Node<T>> implements NamedWriteable {
                 child.doCollectFirst(predicate, matches);
             }
         }
+    }
+
+    /**
+     * BFS (level-order) variant of {@link #collectFirstChildren}: processes all nodes at a given
+     * depth before moving deeper. Returns every node at the shallowest level that contains at
+     * least one match, skipping matched nodes' subtrees (same semantics as collectFirstChildren
+     * but breadth-first). Deduplicates by identity so that shared subtrees are visited only once.
+     */
+    @SuppressWarnings("unchecked")
+    public List<T> collectByLevel(Predicate<? super T> predicate) {
+        List<T> matches = new ArrayList<>();
+        Set<T> seen = Collections.newSetFromMap(new IdentityHashMap<>());
+        Queue<T> queue = new ArrayDeque<>();
+        T self = (T) this;
+        queue.add(self);
+        seen.add(self);
+        while (queue.isEmpty() == false) {
+            int levelSize = queue.size();
+            for (int i = 0; i < levelSize; i++) {
+                T node = queue.poll();
+                if (predicate.test(node)) {
+                    matches.add(node);
+                } else {
+                    for (T child : node.children()) {
+                        if (seen.add(child)) {
+                            queue.add(child);
+                        }
+                    }
+                }
+            }
+            if (matches.isEmpty() == false) {
+                return matches;
+            }
+        }
+        return matches;
     }
 
     // TODO: maybe add a flatMap (need to double check the Stream bit)

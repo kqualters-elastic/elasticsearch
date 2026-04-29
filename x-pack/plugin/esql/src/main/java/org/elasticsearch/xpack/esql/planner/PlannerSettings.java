@@ -18,6 +18,7 @@ import org.elasticsearch.compute.operator.HashAggregationOperator;
 import org.elasticsearch.index.IndexSettings;
 import org.elasticsearch.index.mapper.BlockLoader;
 import org.elasticsearch.monitor.jvm.JvmInfo;
+import org.elasticsearch.xpack.esql.plan.logical.Traverse;
 
 import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
@@ -230,6 +231,35 @@ public class PlannerSettings {
         Setting.Property.Dynamic
     );
 
+    /**
+     * Maximum {@code MAX_DEPTH} that a {@code TRAVERSE} command is permitted to request.
+     * Each additional hop is a full async fan-out to all shards, so very deep traversals
+     * can be expensive. Raise this setting if your data topology genuinely requires deeper
+     * walks. Defaults to {@link Traverse#ABSOLUTE_MAX_DEPTH}.
+     */
+    public static final Setting<Integer> TRAVERSE_MAX_DEPTH = Setting.intSetting(
+        "esql.traverse.max_depth",
+        Traverse.ABSOLUTE_MAX_DEPTH,
+        1,
+        Setting.Property.NodeScope,
+        Setting.Property.Dynamic
+    );
+
+    /**
+     * Maximum number of nodes in the frontier passed to each {@code TRAVERSE} hop.
+     * The frontier is sent to data nodes as a {@code WHERE sourceField IN [...]} predicate.
+     * Large frontiers increase plan-serialization overhead and can hit the clause-count
+     * limit enforced by {@code indices.query.bool.max_clause_count} (default 4096) on data
+     * nodes. Defaults to 4096 to match that default.
+     */
+    public static final Setting<Integer> TRAVERSE_MAX_FRONTIER_SIZE = Setting.intSetting(
+        "esql.traverse.max_frontier_size",
+        4096,
+        1,
+        Setting.Property.NodeScope,
+        Setting.Property.Dynamic
+    );
+
     public static List<Setting<?>> settings() {
         return List.of(
             DEFAULT_DATA_PARTITIONING,
@@ -247,7 +277,9 @@ public class PlannerSettings {
             SOURCE_RESERVATION_FACTOR,
             BYTES_REF_RAM_OVERESTIMATE_THRESHOLD,
             BYTES_REF_RAM_OVERESTIMATE_FACTOR,
-            DOC_SEQUENCE_BYTES_REF_FIELD_THRESHOLD
+            DOC_SEQUENCE_BYTES_REF_FIELD_THRESHOLD,
+            TRAVERSE_MAX_DEPTH,
+            TRAVERSE_MAX_FRONTIER_SIZE
         );
     }
 
@@ -295,6 +327,11 @@ public class PlannerSettings {
                 DOC_SEQUENCE_BYTES_REF_FIELD_THRESHOLD,
                 v -> settings.updateAndGet(s -> s.docSequenceBytesRefFieldThreshold(v))
             );
+            clusterSettings.initializeAndWatch(TRAVERSE_MAX_DEPTH, v -> settings.updateAndGet(s -> s.traverseMaxDepth(v)));
+            clusterSettings.initializeAndWatch(
+                TRAVERSE_MAX_FRONTIER_SIZE,
+                v -> settings.updateAndGet(s -> s.traverseMaxFrontierSize(v))
+            );
         }
 
         public PlannerSettings get() {
@@ -317,6 +354,8 @@ public class PlannerSettings {
     private final ByteSizeValue bytesRefRamOverestimateThreshold;
     private final double bytesRefRamOverestimateFactor;
     private final int docSequenceBytesRefFieldThreshold;
+    private final int traverseMaxDepth;
+    private final int traverseMaxFrontierSize;
 
     /**
      * Defaults.
@@ -336,7 +375,9 @@ public class PlannerSettings {
         SOURCE_RESERVATION_FACTOR.getDefault(Settings.EMPTY),
         BYTES_REF_RAM_OVERESTIMATE_THRESHOLD.getDefault(Settings.EMPTY),
         BYTES_REF_RAM_OVERESTIMATE_FACTOR.getDefault(Settings.EMPTY),
-        DOC_SEQUENCE_BYTES_REF_FIELD_THRESHOLD.getDefault(Settings.EMPTY)
+        DOC_SEQUENCE_BYTES_REF_FIELD_THRESHOLD.getDefault(Settings.EMPTY),
+        TRAVERSE_MAX_DEPTH.getDefault(Settings.EMPTY),
+        TRAVERSE_MAX_FRONTIER_SIZE.getDefault(Settings.EMPTY)
     );
 
     /**
@@ -357,7 +398,9 @@ public class PlannerSettings {
         double sourceReservationFactor,
         ByteSizeValue bytesRefRamOverestimateThreshold,
         double bytesRefRamOverestimateFactor,
-        int docSequenceBytesRefFieldThreshold
+        int docSequenceBytesRefFieldThreshold,
+        int traverseMaxDepth,
+        int traverseMaxFrontierSize
     ) {
         this.defaultDataPartitioning = defaultDataPartitioning;
         this.docsThresholdForAutoPartitioning = docsThresholdForAutoPartitioning;
@@ -374,6 +417,8 @@ public class PlannerSettings {
         this.bytesRefRamOverestimateThreshold = bytesRefRamOverestimateThreshold;
         this.bytesRefRamOverestimateFactor = bytesRefRamOverestimateFactor;
         this.docSequenceBytesRefFieldThreshold = docSequenceBytesRefFieldThreshold;
+        this.traverseMaxDepth = traverseMaxDepth;
+        this.traverseMaxFrontierSize = traverseMaxFrontierSize;
     }
 
     public PlannerSettings defaultDataPartitioning(DataPartitioning defaultDataPartitioning) {
@@ -392,7 +437,9 @@ public class PlannerSettings {
             sourceReservationFactor,
             bytesRefRamOverestimateThreshold,
             bytesRefRamOverestimateFactor,
-            docSequenceBytesRefFieldThreshold
+            docSequenceBytesRefFieldThreshold,
+            traverseMaxDepth,
+            traverseMaxFrontierSize
         );
     }
 
@@ -416,7 +463,9 @@ public class PlannerSettings {
             sourceReservationFactor,
             bytesRefRamOverestimateThreshold,
             bytesRefRamOverestimateFactor,
-            docSequenceBytesRefFieldThreshold
+            docSequenceBytesRefFieldThreshold,
+            traverseMaxDepth,
+            traverseMaxFrontierSize
         );
     }
 
@@ -440,7 +489,9 @@ public class PlannerSettings {
             sourceReservationFactor,
             bytesRefRamOverestimateThreshold,
             bytesRefRamOverestimateFactor,
-            docSequenceBytesRefFieldThreshold
+            docSequenceBytesRefFieldThreshold,
+            traverseMaxDepth,
+            traverseMaxFrontierSize
         );
     }
 
@@ -478,7 +529,9 @@ public class PlannerSettings {
             sourceReservationFactor,
             bytesRefRamOverestimateThreshold,
             bytesRefRamOverestimateFactor,
-            docSequenceBytesRefFieldThreshold
+            docSequenceBytesRefFieldThreshold,
+            traverseMaxDepth,
+            traverseMaxFrontierSize
         );
     }
 
@@ -502,7 +555,9 @@ public class PlannerSettings {
             sourceReservationFactor,
             bytesRefRamOverestimateThreshold,
             bytesRefRamOverestimateFactor,
-            docSequenceBytesRefFieldThreshold
+            docSequenceBytesRefFieldThreshold,
+            traverseMaxDepth,
+            traverseMaxFrontierSize
         );
     }
 
@@ -526,7 +581,9 @@ public class PlannerSettings {
             sourceReservationFactor,
             bytesRefRamOverestimateThreshold,
             bytesRefRamOverestimateFactor,
-            docSequenceBytesRefFieldThreshold
+            docSequenceBytesRefFieldThreshold,
+            traverseMaxDepth,
+            traverseMaxFrontierSize
         );
     }
 
@@ -550,7 +607,9 @@ public class PlannerSettings {
             sourceReservationFactor,
             bytesRefRamOverestimateThreshold,
             bytesRefRamOverestimateFactor,
-            docSequenceBytesRefFieldThreshold
+            docSequenceBytesRefFieldThreshold,
+            traverseMaxDepth,
+            traverseMaxFrontierSize
         );
     }
 
@@ -581,7 +640,9 @@ public class PlannerSettings {
             sourceReservationFactor,
             bytesRefRamOverestimateThreshold,
             bytesRefRamOverestimateFactor,
-            docSequenceBytesRefFieldThreshold
+            docSequenceBytesRefFieldThreshold,
+            traverseMaxDepth,
+            traverseMaxFrontierSize
         );
     }
 
@@ -608,7 +669,9 @@ public class PlannerSettings {
             sourceReservationFactor,
             bytesRefRamOverestimateThreshold,
             bytesRefRamOverestimateFactor,
-            docSequenceBytesRefFieldThreshold
+            docSequenceBytesRefFieldThreshold,
+            traverseMaxDepth,
+            traverseMaxFrontierSize
         );
     }
 
@@ -635,7 +698,9 @@ public class PlannerSettings {
             sourceReservationFactor,
             bytesRefRamOverestimateThreshold,
             bytesRefRamOverestimateFactor,
-            docSequenceBytesRefFieldThreshold
+            docSequenceBytesRefFieldThreshold,
+            traverseMaxDepth,
+            traverseMaxFrontierSize
         );
     }
 
@@ -659,7 +724,9 @@ public class PlannerSettings {
             sourceReservationFactor,
             bytesRefRamOverestimateThreshold,
             bytesRefRamOverestimateFactor,
-            docSequenceBytesRefFieldThreshold
+            docSequenceBytesRefFieldThreshold,
+            traverseMaxDepth,
+            traverseMaxFrontierSize
         );
     }
 
@@ -683,7 +750,9 @@ public class PlannerSettings {
             sourceReservationFactor,
             bytesRefRamOverestimateThreshold,
             bytesRefRamOverestimateFactor,
-            docSequenceBytesRefFieldThreshold
+            docSequenceBytesRefFieldThreshold,
+            traverseMaxDepth,
+            traverseMaxFrontierSize
         );
     }
 
@@ -707,7 +776,9 @@ public class PlannerSettings {
             sourceReservationFactor,
             bytesRefRamOverestimateThreshold,
             bytesRefRamOverestimateFactor,
-            docSequenceBytesRefFieldThreshold
+            docSequenceBytesRefFieldThreshold,
+            traverseMaxDepth,
+            traverseMaxFrontierSize
         );
     }
 
@@ -731,7 +802,9 @@ public class PlannerSettings {
             sourceReservationFactor,
             bytesRefRamOverestimateThreshold,
             bytesRefRamOverestimateFactor,
-            docSequenceBytesRefFieldThreshold
+            docSequenceBytesRefFieldThreshold,
+            traverseMaxDepth,
+            traverseMaxFrontierSize
         );
     }
 
@@ -755,12 +828,66 @@ public class PlannerSettings {
             sourceReservationFactor,
             bytesRefRamOverestimateThreshold,
             bytesRefRamOverestimateFactor,
-            docSequenceBytesRefFieldThreshold
+            docSequenceBytesRefFieldThreshold,
+            traverseMaxDepth,
+            traverseMaxFrontierSize
         );
     }
 
     public int docsThresholdForAutoPartitioning() {
         return docsThresholdForAutoPartitioning;
+    }
+
+    public PlannerSettings traverseMaxDepth(int traverseMaxDepth) {
+        return new PlannerSettings(
+            defaultDataPartitioning,
+            docsThresholdForAutoPartitioning,
+            valuesLoadingJumboSize,
+            luceneTopNLimit,
+            intermediateLocalRelationMaxSize,
+            partialEmitKeysThreshold,
+            partialEmitUniquenessThreshold,
+            reuseColumnLoadersThreshold,
+            blockLoaderSizeOrdinals,
+            blockLoaderSizeScript,
+            maxKeywordSortFields,
+            sourceReservationFactor,
+            bytesRefRamOverestimateThreshold,
+            bytesRefRamOverestimateFactor,
+            docSequenceBytesRefFieldThreshold,
+            traverseMaxDepth,
+            traverseMaxFrontierSize
+        );
+    }
+
+    public int traverseMaxDepth() {
+        return traverseMaxDepth;
+    }
+
+    public PlannerSettings traverseMaxFrontierSize(int traverseMaxFrontierSize) {
+        return new PlannerSettings(
+            defaultDataPartitioning,
+            docsThresholdForAutoPartitioning,
+            valuesLoadingJumboSize,
+            luceneTopNLimit,
+            intermediateLocalRelationMaxSize,
+            partialEmitKeysThreshold,
+            partialEmitUniquenessThreshold,
+            reuseColumnLoadersThreshold,
+            blockLoaderSizeOrdinals,
+            blockLoaderSizeScript,
+            maxKeywordSortFields,
+            sourceReservationFactor,
+            bytesRefRamOverestimateThreshold,
+            bytesRefRamOverestimateFactor,
+            docSequenceBytesRefFieldThreshold,
+            traverseMaxDepth,
+            traverseMaxFrontierSize
+        );
+    }
+
+    public int traverseMaxFrontierSize() {
+        return traverseMaxFrontierSize;
     }
 
 }

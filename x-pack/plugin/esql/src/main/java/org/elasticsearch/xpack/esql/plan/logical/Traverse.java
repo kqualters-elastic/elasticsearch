@@ -142,7 +142,11 @@ public class Traverse extends UnaryPlan implements PostAnalysisVerificationAware
     /** If the user omits {@code MAX_DEPTH}, this is the cap we enforce. */
     public static final int DEFAULT_MAX_DEPTH = 20;
 
-    /** Hard upper bound on {@code MAX_DEPTH} regardless of what the user asked for. */
+    /**
+     * Default value for the {@code esql.traverse.max_depth} cluster setting, which is the
+     * configurable upper bound on {@code MAX_DEPTH}. Administrators may raise the limit via that
+     * setting if their data topology genuinely requires deeper walks.
+     */
     public static final int ABSOLUTE_MAX_DEPTH = 1000;
 
     /** Synthetic column name for the per-row depth. */
@@ -287,11 +291,11 @@ public class Traverse extends UnaryPlan implements PostAnalysisVerificationAware
 
     @Override
     public void postAnalysisVerification(Failures failures) {
-        // MAX_DEPTH bounds.
+        // MAX_DEPTH must be positive. The cluster-level upper bound (esql.traverse.max_depth,
+        // default ABSOLUTE_MAX_DEPTH) is enforced later in LocalExecutionPlanner#planTraverse
+        // where cluster settings are reachable.
         if (maxDepth <= 0) {
             failures.add(fail(sourceField, "TRAVERSE MAX_DEPTH must be greater than 0, found [{}]", maxDepth));
-        } else if (maxDepth > ABSOLUTE_MAX_DEPTH) {
-            failures.add(fail(sourceField, "TRAVERSE MAX_DEPTH must be <= [{}], found [{}]", ABSOLUTE_MAX_DEPTH, maxDepth));
         }
 
         // Edge fields must have compatible data types so that the target-value of one hop can feed

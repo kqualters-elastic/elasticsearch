@@ -1634,10 +1634,23 @@ public class LocalExecutionPlanner {
             return source;
         }
 
-        // The EsRelation is captured at physical-planning time (Mapper.mapUnary) before exchange
+        // Enforce the cluster-level depth limit. The per-query MAX_DEPTH is validated to be > 0
+        // in Traverse#postAnalysisVerification; the upper bound check happens here where cluster
+        // settings are available.
+        int systemMaxDepth = context.plannerSettings.traverseMaxDepth();
+        if (traverse.maxDepth() > systemMaxDepth) {
+            throw new EsqlIllegalArgumentException(
+                "TRAVERSE MAX_DEPTH [{}] exceeds the cluster limit [{}]; raise [{}] to allow deeper traversals",
+                traverse.maxDepth(),
+                systemMaxDepth,
+                PlannerSettings.TRAVERSE_MAX_DEPTH.getKey()
+            );
+        }
+
+        // The EsRelations are captured at physical-planning time (Mapper.mapUnary) before exchange
         // insertion replaces the child with an ExchangeSourceExec.
-        EsRelation esRelation = traverse.esRelation();
-        if (esRelation == null) {
+        List<EsRelation> esRelations = traverse.esRelations();
+        if (esRelations.isEmpty()) {
             throw new EsqlIllegalArgumentException("TRAVERSE: no EsRelation found in child plan");
         }
 
@@ -1647,8 +1660,9 @@ public class LocalExecutionPlanner {
 
         // Channel of sourceField and targetField in iteration-result pages
         // (esRelation.output() order, since the sub-plan built by TraverseService
-        // outputs esRelation.output() fields).
-        List<Attribute> esRelOutput = esRelation.output();
+        // outputs esRelation.output() fields). All relations share the same output
+        // schema, so we resolve channels from the first one.
+        List<Attribute> esRelOutput = esRelations.get(0).output();
         int iterSourceChannel = -1;
         int iterTargetChannel = -1;
         for (int i = 0; i < esRelOutput.size(); i++) {
@@ -1686,7 +1700,7 @@ public class LocalExecutionPlanner {
                 parentTask,
                 flags,
                 configuration,
-                esRelation,
+                esRelations,
                 traverse.sourceField(),
                 traverse.targetField(),
                 sourceChannel,
@@ -1696,7 +1710,8 @@ public class LocalExecutionPlanner {
                 seedFilterFactory,
                 traverse.maxDepth(),
                 traverse.emitDepth(),
-                traverse.emitPath()
+                traverse.emitPath(),
+                context.plannerSettings.traverseMaxFrontierSize()
             ),
             layout
         );

@@ -43,12 +43,12 @@ public class TraverseExec extends UnaryExec {
     private final Attribute pathAttribute;
 
     /**
-     * The index relation that backs this traversal, captured at physical-planning time
+     * The index relations that back this traversal, captured at physical-planning time
      * (before exchange insertion replaces the child with an ExchangeSourceExec).
-     * Used by {@code TraverseService} to issue per-hop sub-queries against the same index.
-     * May be {@code null} in test environments where the child is not a fragment.
+     * Used by {@code TraverseService} to issue per-hop sub-queries against the same indices.
+     * May be empty in test environments where the child is not a fragment.
      */
-    private final EsRelation esRelation;
+    private final List<EsRelation> esRelations;
 
     private List<Attribute> output;
 
@@ -63,7 +63,7 @@ public class TraverseExec extends UnaryExec {
         boolean emitPath,
         Attribute depthAttribute,
         Attribute pathAttribute,
-        EsRelation esRelation
+        List<EsRelation> esRelations
     ) {
         super(source, child);
         this.sourceField = sourceField;
@@ -74,7 +74,7 @@ public class TraverseExec extends UnaryExec {
         this.emitPath = emitPath;
         this.depthAttribute = depthAttribute;
         this.pathAttribute = pathAttribute;
-        this.esRelation = esRelation;
+        this.esRelations = esRelations;
     }
 
     @Override
@@ -101,7 +101,7 @@ public class TraverseExec extends UnaryExec {
             emitPath,
             depthAttribute,
             pathAttribute,
-            esRelation
+            esRelations
         );
     }
 
@@ -118,7 +118,7 @@ public class TraverseExec extends UnaryExec {
             emitPath,
             depthAttribute,
             pathAttribute,
-            esRelation
+            esRelations
         );
     }
 
@@ -179,12 +179,12 @@ public class TraverseExec extends UnaryExec {
     }
 
     /**
-     * Returns the index relation captured at planning time, before exchange insertion replaces
+     * Returns the index relations captured at planning time, before exchange insertion replaces
      * the child with an {@code ExchangeSourceExec}. Used by {@code TraverseService} for per-hop
-     * sub-queries. May be {@code null} in test environments where the child has no fragment.
+     * sub-queries. May be empty in test environments where the child has no fragment.
      */
-    public EsRelation esRelation() {
-        return esRelation;
+    public List<EsRelation> esRelations() {
+        return esRelations;
     }
 
     @Override
@@ -205,6 +205,6 @@ public class TraverseExec extends UnaryExec {
             && maxDepth == t.maxDepth
             && emitDepth == t.emitDepth
             && emitPath == t.emitPath
-            && Objects.equals(esRelation, t.esRelation);
+            && Objects.equals(esRelations, t.esRelations);
     }
 }

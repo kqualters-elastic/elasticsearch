@@ -9,6 +9,7 @@ package org.elasticsearch.xpack.esql.plugin;
 
 import org.apache.lucene.util.BytesRef;
 import org.elasticsearch.ExceptionsHelper;
+import org.elasticsearch.xpack.esql.EsqlIllegalArgumentException;
 import org.elasticsearch.action.ActionListener;
 import org.elasticsearch.action.support.SubscribableListener;
 import org.elasticsearch.common.util.BigArrays;
@@ -26,6 +27,7 @@ import org.elasticsearch.core.Releasables;
 import org.elasticsearch.tasks.CancellableTask;
 import org.elasticsearch.xpack.esql.core.expression.Attribute;
 import org.elasticsearch.xpack.esql.plan.logical.EsRelation;
+import org.elasticsearch.xpack.esql.planner.PlannerSettings;
 import org.elasticsearch.xpack.esql.session.Configuration;
 
 import java.util.ArrayDeque;
@@ -35,6 +37,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Coordinator-side operator that implements the iterative {@code TRAVERSE} loop.
@@ -90,7 +93,7 @@ public class TraverseOperator implements Operator {
         CancellableTask parentTask,
         EsqlFlags flags,
         Configuration configuration,
-        EsRelation esRelation,
+        List<EsRelation> esRelations,
         Attribute sourceFieldAttr,
         Attribute targetFieldAttr,
         int sourceChannel,
@@ -100,7 +103,8 @@ public class TraverseOperator implements Operator {
         @Nullable ExpressionEvaluator.Factory seedFilterFactory,
         int maxDepth,
         boolean emitDepth,
-        boolean emitPath
+        boolean emitPath,
+        int maxFrontierSize
     ) implements OperatorFactory {
 
         @Override
@@ -113,7 +117,7 @@ public class TraverseOperator implements Operator {
                 parentTask,
                 flags,
                 configuration,
-                esRelation,
+                esRelations,
                 sourceFieldAttr,
                 targetFieldAttr,
                 sourceChannel,
@@ -124,6 +128,7 @@ public class TraverseOperator implements Operator {
                 maxDepth,
                 emitDepth,
                 emitPath,
+                maxFrontierSize,
                 driverContext
             );
         }
@@ -150,7 +155,7 @@ public class TraverseOperator implements Operator {
     private final CancellableTask parentTask;
     private final EsqlFlags flags;
     private final Configuration configuration;
-    private final EsRelation esRelation;
+    private final List<EsRelation> esRelations;
     private final Attribute sourceFieldAttr;
     private final Attribute targetFieldAttr;
     private final int sourceChannel;
@@ -162,6 +167,7 @@ public class TraverseOperator implements Operator {
     private final int maxDepth;
     private final boolean emitDepth;
     private final boolean emitPath;
+    private final int maxFrontierSize;
     private final DriverContext driverContext;
 
     // --- mutable state (driver thread only, unless noted) ---
@@ -209,6 +215,16 @@ public class TraverseOperator implements Operator {
      */
     private volatile Exception iterationError;
 
+    /**
+     * Set to {@code true} by {@link #onIterationFailure} so that concurrent
+     * {@link #onIterationResult} callbacks release their pages immediately instead of
+     * buffering them, closing the window where a page deposited after the failure-path
+     * drain of {@link #asyncResultBuffer} would otherwise leak.  The definitive cleanup
+     * is the drain performed in {@code fireNextIteration}'s {@code onAllComplete} runnable
+     * once all per-relation callbacks have returned.
+     */
+    private volatile boolean iterationFailed = false;
+
     // -------------------------------------------------------------------------
     // Constructor
     // -------------------------------------------------------------------------
@@ -220,7 +236,7 @@ public class TraverseOperator implements Operator {
         CancellableTask parentTask,
         EsqlFlags flags,
         Configuration configuration,
-        EsRelation esRelation,
+        List<EsRelation> esRelations,
         Attribute sourceFieldAttr,
         Attribute targetFieldAttr,
         int sourceChannel,
@@ -231,6 +247,7 @@ public class TraverseOperator implements Operator {
         int maxDepth,
         boolean emitDepth,
         boolean emitPath,
+        int maxFrontierSize,
         DriverContext driverContext
     ) {
         this.traverseService = traverseService;
@@ -239,7 +256,7 @@ public class TraverseOperator implements Operator {
         this.parentTask = parentTask;
         this.flags = flags;
         this.configuration = configuration;
-        this.esRelation = esRelation;
+        this.esRelations = esRelations;
         this.sourceFieldAttr = sourceFieldAttr;
         this.targetFieldAttr = targetFieldAttr;
         this.sourceChannel = sourceChannel;
@@ -250,6 +267,7 @@ public class TraverseOperator implements Operator {
         this.maxDepth = maxDepth;
         this.emitDepth = emitDepth;
         this.emitPath = emitPath;
+        this.maxFrontierSize = maxFrontierSize;
         this.driverContext = driverContext;
         this.visited = new BytesRefHash(16, BigArrays.NON_RECYCLING_INSTANCE);
         this.pathMap = emitPath ? new HashMap<>() : null;
@@ -424,6 +442,17 @@ public class TraverseOperator implements Operator {
             }
         }
 
+        if (frontier.size() > maxFrontierSize) {
+            // Do not release the page here: finish() still owns it via seedPages, and close()
+            // will release it when the exception propagates out of finish().
+            throw new EsqlIllegalArgumentException(
+                "TRAVERSE seed frontier size [{}] exceeds the cluster limit [{}]; raise [{}] to allow wider traversals",
+                frontier.size(),
+                maxFrontierSize,
+                PlannerSettings.TRAVERSE_MAX_FRONTIER_SIZE.getKey()
+            );
+        }
+
         outputQueue.add(annotateSeedPage(page, n));
     }
 
@@ -544,33 +573,56 @@ public class TraverseOperator implements Operator {
         iterFuture = new SubscribableListener<>();
         driverContext.addAsyncAction();
 
-        traverseService.iterateAsync(
-            sessionId,
-            clusterAlias,
-            parentTask,
-            flags,
-            configuration,
-            esRelation,
-            sourceFieldAttr,
-            targetFieldAttr,
-            frontier,
-            ActionListener.runAfter(ActionListener.wrap(this::onIterationResult, this::onIterationFailure), () -> {
+        AtomicInteger remaining = new AtomicInteger(esRelations.size());
+        Runnable onAllComplete = () -> {
+            if (remaining.decrementAndGet() == 0) {
+                // Definitive drain: at this point every per-relation callback has returned,
+                // so no further pages can be added to asyncResultBuffer. Any page that slipped
+                // through the narrow window between iterationFailed being set and the eager
+                // drain in onIterationFailure is caught here.
+                if (iterationFailed) {
+                    Page p;
+                    while ((p = asyncResultBuffer.poll()) != null) {
+                        p.releaseBlocks();
+                    }
+                }
                 driverContext.removeAsyncAction();
                 iterFuture.onResponse(null);
-            })
-        );
+            }
+        };
+
+        for (EsRelation esRelation : esRelations) {
+            traverseService.iterateAsync(
+                sessionId,
+                clusterAlias,
+                parentTask,
+                flags,
+                configuration,
+                esRelation,
+                sourceFieldAttr,
+                targetFieldAttr,
+                frontier,
+                ActionListener.runAfter(ActionListener.wrap(this::onIterationResult, this::onIterationFailure), onAllComplete)
+            );
+        }
     }
 
     /**
      * Called on a search-executor thread when an iteration completes successfully.
      * Deposits raw pages into {@link #asyncResultBuffer}; cycle detection and annotation
      * are deferred to the driver thread in {@link #processAsyncResults()}.
+     * If a sibling relation has already failed ({@link #iterationFailed} is set), pages
+     * are released immediately rather than buffered to avoid leaking memory.
      */
     private void onIterationResult(List<Page> pages) {
         for (Page page : pages) {
             if (page.getPositionCount() > 0) {
-                page.allowPassingToDifferentDriver();
-                asyncResultBuffer.add(page);
+                if (iterationFailed) {
+                    page.releaseBlocks();
+                } else {
+                    page.allowPassingToDifferentDriver();
+                    asyncResultBuffer.add(page);
+                }
             } else {
                 page.releaseBlocks();
             }
@@ -579,9 +631,14 @@ public class TraverseOperator implements Operator {
 
     /**
      * Called on a search-executor thread when an iteration fails.
-     * Releases any buffered pages and records the error for the driver thread.
+     * Sets {@link #iterationFailed} so concurrent {@link #onIterationResult} callbacks
+     * skip buffering, then eagerly drains any pages already in {@link #asyncResultBuffer}.
+     * A definitive drain also runs in {@code fireNextIteration}'s {@code onAllComplete}
+     * once all per-relation callbacks have returned, catching any page that slipped through
+     * the narrow window between the flag write and this drain.
      */
     private void onIterationFailure(Exception e) {
+        iterationFailed = true;
         iterationError = e;
         Page p;
         while ((p = asyncResultBuffer.poll()) != null) {
@@ -644,6 +701,16 @@ public class TraverseOperator implements Operator {
                 raw.releaseBlocks();
             }
             outputQueue.add(annotateIterPage(kept, currentDepth));
+        }
+
+        if (nextFrontier.size() > maxFrontierSize) {
+            throw new EsqlIllegalArgumentException(
+                "TRAVERSE frontier at depth [{}] contains [{}] nodes, exceeding the cluster limit [{}]; raise [{}] to allow wider traversals",
+                currentDepth,
+                nextFrontier.size(),
+                maxFrontierSize,
+                PlannerSettings.TRAVERSE_MAX_FRONTIER_SIZE.getKey()
+            );
         }
 
         frontier = nextFrontier;

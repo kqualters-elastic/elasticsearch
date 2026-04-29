@@ -113,9 +113,11 @@ public class Mapper {
             // We extract the EsRelation now, before addExchangeForFragment replaces mappedChild, so it
             // can be stored in TraverseExec for use by TraverseService during per-hop sub-queries.
             if (unary instanceof Traverse traverse) {
-                List<LogicalPlan> found = ((FragmentExec) mappedChild).fragment()
-                    .collectFirstChildren(x -> x instanceof EsRelation r && r.indexMode() != IndexMode.LOOKUP);
-                EsRelation esRelation = found.size() == 1 ? (EsRelation) found.get(0) : null;
+                List<EsRelation> esRelations = ((FragmentExec) mappedChild).fragment()
+                    .collectByLevel(x -> x instanceof EsRelation r && r.indexMode() != IndexMode.LOOKUP)
+                    .stream()
+                    .map(p -> (EsRelation) p)
+                    .toList();
                 mappedChild = addExchangeForFragment(traverse.child(), mappedChild);
                 return new TraverseExec(
                     traverse.source(), mappedChild,
@@ -123,7 +125,7 @@ public class Mapper {
                     traverse.seedFilter(), traverse.maxDepth(),
                     traverse.emitDepth(), traverse.emitPath(),
                     traverse.depthAttribute(), traverse.pathAttribute(),
-                    esRelation
+                    esRelations
                 );
             }
             // in case of a fragment, push to it any current streaming operator
